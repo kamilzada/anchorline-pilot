@@ -72,14 +72,19 @@ def _call_gemini(system: str, user: str, max_tokens: int):
     last_err = "no model tried"
     for m in _gemini_models():
         for attempt in range(3):
-            r = requests.post(
-                "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % m,
-                headers={"x-goog-api-key": config.GEMINI_API_KEY, "Content-Type": "application/json"},
-                json={"systemInstruction": {"parts": [{"text": system}]},
-                      "contents": [{"role": "user", "parts": [{"text": user}]}],
-                      "generationConfig": {"maxOutputTokens": max_tokens * 4, "temperature": 0.2,
-                                           "responseMimeType": "application/json"}},
-                timeout=90)
+            try:
+                r = requests.post(
+                    "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % m,
+                    headers={"x-goog-api-key": config.GEMINI_API_KEY, "Content-Type": "application/json"},
+                    json={"systemInstruction": {"parts": [{"text": system}]},
+                          "contents": [{"role": "user", "parts": [{"text": user}]}],
+                          "generationConfig": {"maxOutputTokens": max_tokens * 4, "temperature": 0.2,
+                                               "responseMimeType": "application/json"}},
+                    timeout=45)
+            except requests.RequestException as ex:  # timeout / connection: retry, then next model
+                last_err = "%s -> %s" % (m, str(ex)[:120])
+                time.sleep(3)
+                continue
             if r.status_code == 200:
                 d = r.json()
                 text = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])

@@ -68,7 +68,7 @@ def catchup():
     if engine.is_market_open():
         engine.monitor_exits()
         start = now.replace(hour=9, minute=30, second=0).astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        if mins >= 9 * 60 + 40 and not db.one("SELECT id FROM runs WHERE kind='plan' AND ts>=?", (start,)):
+        if mins >= 9 * 60 + 40 and not db.one("SELECT id FROM runs WHERE kind='plan' AND summary LIKE 'Round%' AND ts>=?", (start,)):
             engine.plan_and_trade("catch-up")
 
 
