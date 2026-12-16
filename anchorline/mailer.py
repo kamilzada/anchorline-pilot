@@ -163,7 +163,12 @@ def handle_instruction(subject: str, body: str) -> Dict[str, Any]:
     return {"applied": applied, "rejected": rejected, "summary": summary, "instruction": True}
 
 
+HDR = "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID AUTHENTICATION-RESULTS)])"
+
+
 def poll_inbox() -> int:
+    """Privacy-minded: headers only for everyone; the full body is read ONLY for authenticated mail from
+    the supervisor. Other mail is never opened, never marked read, and only counted as '(other sender)'."""
     if not (config.EMAIL_ADDRESS and config.EMAIL_APP_PASSWORD):
         return 0
     handled = 0
@@ -173,29 +178,35 @@ def poll_inbox() -> int:
         M.select("INBOX")
         typ, data = M.search(None, "UNSEEN")
         for num in (data[0].split() if data and data[0] else []):
-            typ, msgdata = M.fetch(num, "(BODY.PEEK[])")
-            msg = email.message_from_bytes(msgdata[0][1])
-            msgid = msg.get("Message-ID") or "noid-%s" % num.decode()
+            typ, hd = M.fetch(num, HDR)
+            h = email.message_from_bytes(hd[0][1])
+            msgid = (h.get("Message-ID") or "").strip() or "noid-%s" % num.decode()
             if db.one("SELECT id FROM emails WHERE msgid=?", (msgid,)):
-                M.store(num, "+FLAGS", "\\Seen")
                 continue
-            subject = str(make_header(decode_header(msg.get("Subject", ""))))
-            body = _text(msg)
-            sender = msg.get("From", "")
-            if sender_ok(sender, msg.get("Authentication-Results", "")):
+            sender = h.get("From", "")
+            if sender_ok(sender, h.get("Authentication-Results", "")):
+                typ, md = M.fetch(num, "(BODY.PEEK[])")
+                msg = email.message_from_bytes(md[0][1])
+                subject = str(make_header(decode_header(msg.get("Subject", ""))))
+                body = _text(msg)
                 res = handle_instruction(subject, body)
                 action = "instruction" if res.get("instruction") else "not-an-instruction"
                 db.x("INSERT INTO emails(msgid,ts,sender,subject,body,action,result) VALUES(?,?,?,?,?,?,?)",
-                     (msgid, db.utcnow(), sender, subject, body[:4000], action, json.dumps(res)))
+                     (msgid, db.utcnow(), parseaddr(sender)[1].lower(), subject, body[:4000], action, json.dumps(res)))
                 if res.get("instruction"):
                     send("Re: " + subject, "Understood. Applied from now on:\n - %s\n%s\n\nI will follow this at the next decision round." % (
                         "\n - ".join(res["applied"]) or "(no setting changed)",
                         ("Could not apply:\n - " + "\n - ".join(res["rejected"])) if res["rejected"] else ""))
+                M.store(num, "+FLAGS", "\\Seen")
                 handled += 1
+            elif parseaddr(sender)[1].lower() == config.INSTRUCTION_SENDER:
+                subject = str(make_header(decode_header(h.get("Subject", ""))))
+                db.x("INSERT INTO emails(msgid,ts,sender,subject,body,action,result) VALUES(?,?,?,?,?,?,?)",
+                     (msgid, db.utcnow(), config.INSTRUCTION_SENDER + " (claimed)", subject, "", "ignored",
+                      "claims to be the supervisor but failed SPF/DKIM authentication"))
             else:
                 db.x("INSERT INTO emails(msgid,ts,sender,subject,body,action,result) VALUES(?,?,?,?,?,?,?)",
-                     (msgid, db.utcnow(), sender, subject, body[:4000], "ignored", "sender is not the authorised supervisor"))
-            M.store(num, "+FLAGS", "\\Seen")
+                     (msgid, db.utcnow(), "(other sender)", "", "", "ignored", "not from the supervisor; not opened"))
         M.logout()
     except Exception as e:
         db.log_run("email_error", "inbox poll failed: %s" % e)

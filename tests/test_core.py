@@ -110,3 +110,34 @@ def test_hold_limit_forces_exit(monkeypatch):
     db.x("INSERT INTO trades(symbol,qty,status,created_at,entry_order_id,entry_price,entry_date,news_source) VALUES('OLD',10,'open',?,'x',100,'2026-12-08','S')", (db.utcnow(),))
     engine.monitor_exits()
     assert db.one("SELECT status, exit_reason FROM trades")["status"] == "pending_exit"
+
+
+def test_inbox_privacy(monkeypatch):
+    import email.message
+    monkeypatch.setattr(config, "EMAIL_ADDRESS", "me@x.com"); monkeypatch.setattr(config, "EMAIL_APP_PASSWORD", "p")
+    monkeypatch.setattr(config, "INSTRUCTION_SENDER", "squad_1@pg27.mesaschool.co")
+    def mk(frm, subj, body, auth="mx; dkim=pass"):
+        m = email.message.EmailMessage(); m["From"] = frm; m["Subject"] = subj; m["Message-ID"] = "<%s@t>" % subj
+        m["Authentication-Results"] = auth; m.set_content(body); return m
+    mails = {b"1": mk("Bank <alerts@bank.com>", "Your statement", "secret balance"),
+             b"2": mk("K <squad_1@pg27.mesaschool.co>", "Change", "Please pause trading"),
+             b"3": mk("K <squad_1@pg27.mesaschool.co>", "Fake", "pause", auth="mx; dkim=fail")}
+    full_fetched, seen = [], []
+    class FakeM:
+        def __init__(s, *a, **k): pass
+        def login(s, *a): pass
+        def select(s, *a): pass
+        def search(s, *a): return "OK", [b"1 2 3"]
+        def fetch(s, num, spec):
+            if "HEADER" not in spec: full_fetched.append(num)
+            return "OK", [(b"x", mails[num].as_bytes())]
+        def store(s, num, *a): seen.append(num)
+        def logout(s): pass
+    monkeypatch.setattr(mailer.imaplib, "IMAP4_SSL", FakeM)
+    monkeypatch.setattr(mailer, "send", lambda *a, **k: True)
+    monkeypatch.setattr(mailer.llm, "ask_json", lambda *a, **k: {"is_instruction": True, "changes": {"paused": True}, "summary": "pause"})
+    assert mailer.poll_inbox() == 1
+    assert full_fetched == [b"2"] and seen == [b"2"]        # bank mail never opened or marked read
+    rows = {r["subject"] or "-": r for r in db.q("SELECT * FROM emails")}
+    assert rows["-"]["sender"] == "(other sender)" and "statement" not in str(db.q("SELECT * FROM emails")).lower()
+    assert rules.get()["paused"] is True
