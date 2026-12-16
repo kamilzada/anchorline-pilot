@@ -7,7 +7,7 @@ import traceback
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from . import config, db, engine, mailer, news
+from . import backup, config, db, engine, mailer, news
 
 log = logging.getLogger("anchorline")
 
@@ -39,5 +39,6 @@ def build() -> BackgroundScheduler:
     s.add_job(safe("plan_pm", engine.plan_and_trade, "afternoon"), CronTrigger(day_of_week=wk, hour=14, minute=30), id="plan_pm")
     s.add_job(safe("monitor", engine.monitor_exits), CronTrigger(day_of_week=wk, hour="9-15", minute="*/10"), id="monitor")
     s.add_job(safe("monitor_late", engine.monitor_exits), CronTrigger(day_of_week=wk, hour=15, minute="22,35,45"), id="monitor_late")
+    s.add_job(safe("backup", backup.save), "interval", minutes=5, id="backup")
     s.add_job(safe("inbox", mailer.poll_inbox), "interval", minutes=3, id="inbox")
     return s

@@ -31,3 +31,14 @@ Set the variables from `.env.example` as secrets. Health check: `/healthz`. Keep
 Never commit `.env`. Share the Alpaca key pair with the assessors only in the form they send.
 
 Not investment advice. Learning exercise.
+
+## Free setup (no paid plan)
+- **LLM:** free Gemini key from aistudio.google.com/apikey -> `GEMINI_API_KEY`, `LLM_PROVIDER=gemini`.
+- **Host:** Render free web service (Docker). It sleeps when idle, so add a free monitor (cron-job.org or UptimeRobot) that
+  requests `/healthz` every 5 minutes. Free hosts lose local disk on restart, so history is backed up to Supabase every 5 min
+  and restored at boot. In a free Supabase project run once in the SQL editor:
+  ```sql
+  create table db_backup(id int primary key, ts text, data text);
+  alter table db_backup enable row level security;
+  ```
+  then set `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` (the service_role key, secret) on the host.

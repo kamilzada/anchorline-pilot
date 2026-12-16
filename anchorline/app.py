@@ -10,7 +10,7 @@ from typing import Any, Dict, List
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import config, db, engine, news, rules as rules_mod, scheduler
+from . import backup, config, db, engine, news, rules as rules_mod, scheduler
 
 _sched = None
 
@@ -18,6 +18,7 @@ _sched = None
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _sched
+    backup.restore()
     db.connect()
     _sched = scheduler.build()
     _sched.start()
