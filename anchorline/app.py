@@ -64,6 +64,16 @@ tr.main td{border-bottom:0;padding-bottom:3px}
 .chart{position:relative;margin:16px 0 4px}.chart svg{width:100%;height:auto;display:block;overflow:visible}
 .tip{position:absolute;pointer-events:none;background:#09111a;border:1px solid var(--rule);padding:6px 10px;font-size:12.5px;white-space:nowrap;display:none;transform:translate(-50%,-110%)}
 .dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 24px;font-size:13px}.dl dt{color:var(--mute)}.dl dd{margin:0}
+.tape{overflow:hidden;white-space:nowrap;border-bottom:1px solid var(--rule);background:#0a131d;font-size:12.5px}
+.tape-in{display:inline-flex;gap:30px;padding:7px 0;animation:tape 90s linear infinite}
+.tape:hover .tape-in{animation-play-state:paused}
+@keyframes tape{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+@media(prefers-reduced-motion:reduce){.tape{overflow-x:auto}.tape-in{animation:none}}
+.tk b{font-weight:600;letter-spacing:.3px;margin-right:6px}.tk i{font-style:normal;margin-left:6px}.tk span.p{color:var(--mute)}
+.tkr{display:inline-block;font:600 12px ui-monospace,"SF Mono",Menlo,Consolas,monospace;letter-spacing:.6px;padding:1px 7px;border:1px solid var(--brass);color:var(--brass);border-radius:3px}
+.chips{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0}
+.chip{border:1px solid var(--rule);padding:8px 12px;min-width:130px}
+.chip .tkr{margin-bottom:4px}.chip .px{font:400 18px "Iowan Old Style",Palatino,Georgia,serif}.chip small{display:block;color:var(--mute)}
 .note{color:var(--mute);font-size:12.5px;margin-top:36px;padding-top:14px;border-top:1px solid var(--rule)}
 .warn{border-left:3px solid var(--down);padding:6px 12px;background:var(--row)}
 @media(max-width:760px){.hero{grid-template-columns:1fr}main{padding:18px}nav{padding:12px 16px}.strip>div{border-right:0}}
@@ -93,9 +103,9 @@ def page(title: str, body: str, active: str = "") -> HTMLResponse:
     nav = ('<nav><span class="brand">Anchorline Capital<small>News-driven pilot - paper trading, real prices</small></span>%s%s%s%s</nav>' % (
         a("/karthik", "Full detail", "k"), a("/anand", "Summary", "a"), a("/family/1", "Family view", "f"), a("/", "Overview", "h")))
     return HTMLResponse("<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-                        "<title>%s - Anchorline pilot</title><style>%s</style>%s<main>%s"
+                        "<title>%s - Anchorline pilot</title><style>%s</style>%s%s<main>%s"
                         "<p class=note>Paper money only. Learning exercise, not investment advice. Last updated %s UTC.</p></main>"
-                        "<script>%s</script></html>" % (e(title), CSS, nav, body, db.utcnow().replace("T", " ").replace("Z", ""), JS))
+                        "<script>%s</script></html>" % (e(title), CSS, nav, tape(), body, db.utcnow().replace("T", " ").replace("Z", ""), JS))
 
 
 def money(v: Any) -> str:
@@ -133,6 +143,58 @@ def chart(points: List[Any], base: float, share: float = 1.0) -> str:
             "<text x=4 y=%.1f fill='#8da0b4' font-size=12>start %s</text></svg><div class=tip></div></div>"
             "<small style='color:var(--mute)'>Range %s to %s. Hover for values.</small>") % (
         e(json.dumps([[t, round(v, 2)] for t, v in pts])), W, H, W, H, lo, hi, area, col, W, by, by, line, col, H, col, max(12, by - 6), money(base * share), money(lo), money(hi))
+
+
+_tape_cache: Dict[str, Any] = {"t": 0.0, "data": {}}
+
+
+def quotes(extra: List[str] = ()) -> Dict[str, Dict[str, float]]:
+    """symbol -> {px, chg} from Alpaca snapshots; cached 60s; {} when unavailable."""
+    import time
+    syms = sorted(set(config.WATCHLIST) | set(extra))
+    if time.time() - _tape_cache["t"] > 60 or not set(syms) <= set(_tape_cache["data"]):
+        out: Dict[str, Dict[str, float]] = {}
+        try:
+            snap = engine.broker().snapshots(syms)
+            for s_, d in snap.items():
+                px = float((d.get("latestTrade") or {}).get("p") or 0)
+                prev = float((d.get("prevDailyBar") or {}).get("c") or 0)
+                if px:
+                    out[s_] = {"px": px, "chg": (px / prev - 1) * 100 if prev else 0.0}
+        except Exception:
+            out = _tape_cache["data"]
+        _tape_cache.update(t=time.time(), data=out)
+    return _tape_cache["data"]
+
+
+def tkr(sym: str) -> str:
+    return "<span class=tkr>%s</span>" % e(sym)
+
+
+def tape() -> str:
+    q = quotes()
+    if not q:
+        return ""
+    items = "".join("<span class=tk><b>%s</b><span class=p>%.2f</span><i class=%s>%s %.2f%%</i></span>" % (
+        e(s_), v["px"], "up" if v["chg"] >= 0 else "down", "&#9650;" if v["chg"] >= 0 else "&#9660;", abs(v["chg"]))
+        for s_, v in sorted(q.items()))
+    return "<div class=tape aria-label='Market ticker, prices delayed'><div class=tape-in>%s%s</div></div>" % (items, items)
+
+
+def holdings(s: Dict[str, Any]) -> str:
+    """Chips for open positions with live result since entry."""
+    if not s["open"]:
+        return ""
+    q = quotes([t["symbol"] for t in s["open"]])
+    chips = ""
+    for t in s["open"]:
+        px = q.get(t["symbol"], {}).get("px")
+        res = ""
+        if px and t["entry_price"]:
+            res = pct((px / t["entry_price"] - 1) * 100)
+        chips += "<div class=chip>%s<div class=px>%s</div><small>%s since entry</small></div>" % (
+            tkr(t["symbol"]), money(px) if px else "pending", res or "-")
+    return "<h2>Holding now</h2><div class=chips>%s</div>" % chips
 
 
 state_html_marker = None
@@ -193,12 +255,12 @@ def home():
 def anand():
     s = state()
     last = db.q("SELECT * FROM trades WHERE status='closed' ORDER BY id DESC LIMIT 6")
-    rows = "".join("<tr><td>%s</td><td class=num>%s</td><td class=num>%s</td></tr>" % (e(t["symbol"]), pct(t["pnl_pct"]), signed_money(t["pnl"] or 0)) for t in last)
+    rows = "".join("<tr><td>%s</td><td class=num>%s</td><td class=num>%s</td></tr>" % (tkr(t["symbol"]), pct(t["pnl_pct"]), signed_money(t["pnl"] or 0)) for t in last)
     best = max(s["closed"], key=lambda t: t["pnl_pct"] if t["pnl_pct"] is not None else -999, default=None)
     worst = min(s["closed"], key=lambda t: t["pnl_pct"] if t["pnl_pct"] is not None else 999, default=None)
-    body = hero(s, who="Portfolio value") + strip(s)
+    body = hero(s, who="Portfolio value") + strip(s) + holdings(s)
     if best:
-        body += "<h2>Best and worst trade</h2><p>Best: <b>%s</b> %s &nbsp; Worst: <b>%s</b> %s</p>" % (e(best["symbol"]), pct(best["pnl_pct"]), e(worst["symbol"]), pct(worst["pnl_pct"]))
+        body += "<h2>Best and worst trade</h2><p>Best: %s %s &nbsp; Worst: %s %s</p>" % (tkr(best["symbol"]), pct(best["pnl_pct"]), tkr(worst["symbol"]), pct(worst["pnl_pct"]))
     body += "<h2>Latest completed trades</h2><div class=wrap><table><tr><th>Stock</th><th class=num>Result</th><th class=num>Profit or loss</th></tr>%s</table></div>" % (
         rows or "<tr><td colspan=3>No completed trades yet. The first ones appear after the market opens.</td></tr>")
     return page("Summary", body, "a")
@@ -211,12 +273,12 @@ def family(n: int):
         raise HTTPException(404, "unknown family")
     name, share = fams[n - 1]
     s = state()
-    body = hero(s, share, "%s - %.2f%% of the portfolio" % (name, share * 100)) + strip({**s, "cash": s["cash"] * share})
+    body = hero(s, share, "%s - %.2f%% of the portfolio" % (name, share * 100)) + strip({**s, "cash": s["cash"] * share}) + holdings(s)
     rows = "".join("<tr><td>%s</td><td class=num>%.1f</td><td>%s</td><td>%s</td></tr>" % (
-        e(t["symbol"]), (t["qty"] or 0) * share, e(t["entry_date"] or "pending"), e(t["news_title"] or "")) for t in s["open"])
+        tkr(t["symbol"]), (t["qty"] or 0) * share, e(t["entry_date"] or "pending"), e(t["news_title"] or "")) for t in s["open"])
     body += "<h2>What we hold for you now</h2><p class=sub>Your family's pro-rata share of each position.</p><div class=wrap><table><tr><th>Stock</th><th class=num>Your shares</th><th>Bought</th><th>Because of</th></tr>%s</table></div>" % (
         rows or "<tr><td colspan=4>Nothing held right now.</td></tr>")
-    rows = "".join("<tr><td>%s</td><td class=num>%s</td><td class=num>%s</td></tr>" % (e(t["symbol"]), pct(t["pnl_pct"]), signed_money((t["pnl"] or 0) * share)) for t in reversed(s["closed"]))
+    rows = "".join("<tr><td>%s</td><td class=num>%s</td><td class=num>%s</td></tr>" % (tkr(t["symbol"]), pct(t["pnl_pct"]), signed_money((t["pnl"] or 0) * share)) for t in reversed(s["closed"]))
     body += "<h2>Completed trades</h2><p class=sub>Your family's share of each profit or loss.</p><div class=wrap><table><tr><th>Stock</th><th class=num>Result</th><th class=num>Your gain or loss</th></tr>%s</table></div>" % (
         rows or "<tr><td colspan=3>None yet.</td></tr>")
     body += "<p class=note style='margin-top:20px'>Other families: %s</p>" % " ".join('<a href="/family/%d">%d</a>' % (i + 1, i + 1) for i in range(len(fams)))
@@ -231,16 +293,16 @@ def table(head: str, rows: str, empty_cols: int, empty: str) -> str:
 def karthik():
     s = state()
     r = rules_mod.get()
-    body = hero(s) + strip(s)
+    body = hero(s) + strip(s) + holdings(s)
     if not s["live"]:
         body += "<p class=warn>The broker could not be reached. Showing the last stored values.</p>"
     trades = db.q("SELECT * FROM trades WHERE status!='cancelled' ORDER BY id DESC")
     rows = ""
     for t in trades:
-        rows += ("<tr class=main><td>%d</td><td><b>%s</b></td><td><span class='pill %s'>%s</span></td><td class=num>%s</td><td class=num>%s<br><small style='color:var(--mute)'>%s</small></td>"
+        rows += ("<tr class=main><td>%d</td><td>%s</td><td><span class='pill %s'>%s</span></td><td class=num>%s</td><td class=num>%s<br><small style='color:var(--mute)'>%s</small></td>"
                  "<td class=num>%s<br><small style='color:var(--mute)'>%s</small></td><td class=num>%s</td></tr>"
                  "<tr class=why><td></td><td colspan=6><b>Why:</b> %s<br><b>News:</b> <a href='%s' target=_blank rel=noopener>%s</a> <span style='color:var(--mute)'>(%s, confidence %.2f)</span></td></tr>") % (
-            t["id"], e(t["symbol"]), "open" if t["status"] != "closed" else "", e(t["status"].replace("_", " ")), "%g" % (t["qty"] or 0),
+            t["id"], tkr(t["symbol"]), "open" if t["status"] != "closed" else "", e(t["status"].replace("_", " ")), "%g" % (t["qty"] or 0),
             money(t["entry_price"]), e(t["entry_date"] or ""), money(t["exit_price"]), e(t["exit_reason"] or ""),
             pct(t["pnl_pct"]) if t["pnl_pct"] is not None else "-", e(t["reason"] or ""), e(t["news_url"] or "#"),
             e((t["news_title"] or "")[:140]), e(t["news_source"] or ""), t["confidence"] or 0)

@@ -74,6 +74,9 @@ class Alpaca:
         return self._req("GET", self.base + "/v2/orders", params={"status": status, "limit": limit, "direction": "desc"})
 
     # --- prices ---
+    def snapshots(self, symbols: List[str]) -> Dict[str, Any]:
+        return self._req("GET", self.data + "/v2/stocks/snapshots", params={"symbols": ",".join(symbols), "feed": "iex"})
+
     def last_price(self, symbol: str) -> float:
         d = self._req("GET", self.data + "/v2/stocks/%s/trades/latest" % symbol, params={"feed": "iex"})
         return float(d["trade"]["p"])
