@@ -24,6 +24,17 @@ ET = ZoneInfo("America/New_York")
 # ---------- sending ----------
 def send(subject: str, body: str, to: Optional[str] = None) -> bool:
     to = to or config.REPORT_TO
+    if config.MAIL_WEBHOOK_URL:  # HTTPS relay (free hosts block SMTP)
+        try:
+            import requests
+            r = requests.post(config.MAIL_WEBHOOK_URL, timeout=45, json={
+                "token": config.MAIL_WEBHOOK_TOKEN, "to": to, "subject": subject, "body": body})
+            if r.status_code == 200 and r.text.strip() == "ok":
+                return True
+            db.log_run("email_error", "relay refused (%s): %s" % (r.status_code, r.text[:80]))
+        except Exception as e:
+            db.log_run("email_error", "relay failed (%s): %s" % (subject, e))
+        return False
     if not (config.EMAIL_ADDRESS and config.EMAIL_APP_PASSWORD):
         db.log_run("email_error", "Email not configured; could not send: " + subject)
         return False

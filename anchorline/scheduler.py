@@ -44,9 +44,10 @@ def selfcheck():
     out.append("llm ok (%s)" % config.LLM_PROVIDER if r else "llm FAILED (see llm_error)")
     try:
         import imaplib, smtplib
-        s = smtplib.SMTP_SSL(config.SMTP_HOST, 465, timeout=20); s.login(config.EMAIL_ADDRESS, config.EMAIL_APP_PASSWORD); s.quit()
+        if not config.MAIL_WEBHOOK_URL:
+            s = smtplib.SMTP_SSL(config.SMTP_HOST, 465, timeout=20); s.login(config.EMAIL_ADDRESS, config.EMAIL_APP_PASSWORD); s.quit()
         m = imaplib.IMAP4_SSL(config.IMAP_HOST, timeout=20); m.login(config.EMAIL_ADDRESS, config.EMAIL_APP_PASSWORD); m.logout()
-        out.append("email login ok")
+        out.append("inbox login ok; sending via %s" % ("web relay" if config.MAIL_WEBHOOK_URL else "SMTP"))
     except Exception as e:
         out.append("email login FAILED: %s" % str(e)[:80])
     out.append("backup ok" if backup.save() else "backup off/failed")

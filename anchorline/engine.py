@@ -231,6 +231,10 @@ def plan_and_trade(slot: str = "") -> Dict[str, Any]:
         return result
     sync()
     acct = snapshot()
+    try:
+        news.ingest()  # never rely on the hourly job: free hosts sleep and miss it
+    except Exception as ex:
+        db.log_run("news_error", "ingest failed: %s" % ex)
     items = news.fresh_for_llm()
     if not items:
         result["note"] = "no fresh news"

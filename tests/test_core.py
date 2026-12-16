@@ -161,3 +161,15 @@ def test_no_entries_after_pilot_end(monkeypatch):
     monkeypatch.setattr(config, "PILOT_END", "2000-01-01")
     res = engine.plan_and_trade("x")
     assert "pilot window" in res["note"]
+
+
+def test_mail_relay(monkeypatch):
+    import requests
+    monkeypatch.setattr(config, "MAIL_WEBHOOK_URL", "https://relay.example/exec")
+    monkeypatch.setattr(config, "MAIL_WEBHOOK_TOKEN", "tok")
+    sent = {}
+    class R:
+        status_code = 200; text = "ok"
+    monkeypatch.setattr(requests, "post", lambda url, **k: sent.update(k["json"]) or R())
+    assert mailer.send("Hi", "Body") is True
+    assert sent["to"] == config.REPORT_TO and sent["token"] == "tok"
