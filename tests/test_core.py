@@ -84,6 +84,7 @@ class FakeBroker:
 def test_end_to_end_round(monkeypatch):
     fb = FakeBroker(); engine.set_broker(fb)
     monkeypatch.setattr(config, "PILOT_END", "2999-01-01")
+    monkeypatch.setattr(engine.news, "ingest", lambda: 0)
     monkeypatch.setattr(engine.time, "sleep", lambda s: None)
     db.x("INSERT INTO news(url,title,source,published,fetched_at,summary,tickers) VALUES('u1','ACME beats earnings','Wire',?,?,?,?)",
          (db.utcnow(), db.utcnow(), "", "ACME"))
