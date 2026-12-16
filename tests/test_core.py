@@ -1,0 +1,112 @@
+import datetime as dt
+import pytest
+from anchorline import db, rules, news, engine, mailer, config
+
+
+@pytest.fixture(autouse=True)
+def fresh(tmp_path):
+    db.reset(str(tmp_path / "t.db"))
+    yield
+
+
+def test_buy_qty_caps_position_and_cash():
+    r = rules.get()
+    q, _ = rules.buy_qty(100, 100000, 100000, 0, r)
+    assert q == 39                        # 4% size = $4000 / (100*1.01)
+    r["trade_size_pct"] = 50              # size larger than cap -> capped at 10% * 0.98
+    q, _ = rules.buy_qty(100, 100000, 100000, 0, r)
+    assert q * 100 <= 100000 * 0.10
+    q, why = rules.buy_qty(100, 100000, 10500, 0, r)   # only 500 above 10% reserve
+    assert q == 4
+    q, why = rules.buy_qty(100, 100000, 9000, 0, r)    # below reserve
+    assert q == 0 and "cash" in why
+
+
+def test_patch_clamps_and_rejects():
+    cur = rules.get()
+    new, applied, rejected = rules.apply_patch(cur, {"max_position_pct": 5, "max_hold_days": 99, "evil": 1,
+                                                     "blocked_tickers": "tsla, nvda", "add_instructions": ["avoid energy"]})
+    assert new["max_position_pct"] == 5 and new["max_hold_days"] == 3
+    assert new["blocked_tickers"] == ["NVDA", "TSLA"] and new["extra_instructions"] == ["avoid energy"]
+    assert len(rejected) == 2
+
+
+def test_reliability_learning():
+    news.record_outcome("BadWire", -2.0)
+    news.record_outcome("BadWire", -1.0)
+    news.record_outcome("GoodWire", 3.0)
+    st = news.source_stats()
+    assert st["BadWire"]["reliability"] < 0.5 < st["GoodWire"]["reliability"]
+
+
+def test_sender_check(monkeypatch):
+    monkeypatch.setattr(config, "INSTRUCTION_SENDER", "squad_1@pg27.mesaschool.co")
+    assert mailer.sender_ok("Karthik <squad_1@pg27.mesaschool.co>", "mx; dkim=pass")
+    assert not mailer.sender_ok("Karthik <squad_1@pg27.mesaschool.co>", "mx; dkim=fail spf=fail")
+    assert not mailer.sender_ok("Karthik <squad_1@evil.com>", "dkim=pass")
+
+
+def test_json_extract():
+    from anchorline.llm import extract_json
+    assert extract_json('Sure!\n{"a":1}') == {"a": 1}
+    assert extract_json("nope") is None
+
+
+def test_paper_only_guard():
+    from anchorline.broker import Alpaca, BrokerError
+    with pytest.raises(BrokerError):
+        Alpaca("k", "s", "https://api.alpaca.markets")
+
+
+class FakeBroker:
+    def __init__(self):
+        self.orders = {}
+        self.price = 100.0
+        self.cash = 100000.0
+    def clock(self): return {"is_open": True}
+    def calendar(self, a, b):
+        d, out = dt.date.fromisoformat(a), []
+        while d <= dt.date.fromisoformat(b):
+            if d.weekday() < 5: out.append({"date": d.isoformat()})
+            d += dt.timedelta(days=1)
+        return out
+    def account(self): return {"equity": "100000", "cash": str(self.cash)}
+    def asset(self, s): return {"tradable": True, "status": "active", "class": "us_equity", "exchange": "NASDAQ"}
+    def last_price(self, s): return self.price
+    def submit_market(self, sym, qty, side, cid):
+        oid = "o%d" % (len(self.orders) + 1)
+        self.orders[oid] = {"id": oid, "status": "filled", "filled_qty": str(qty), "filled_avg_price": str(self.price),
+                            "filled_at": "2026-12-16T15:00:00Z", "side": side}
+        return self.orders[oid]
+    def get_order(self, oid): return self.orders[oid]
+
+
+def test_end_to_end_round(monkeypatch):
+    fb = FakeBroker(); engine.set_broker(fb)
+    monkeypatch.setattr(engine.time, "sleep", lambda s: None)
+    db.x("INSERT INTO news(url,title,source,published,fetched_at,summary,tickers) VALUES('u1','ACME beats earnings','Wire',?,?,?,?)",
+         (db.utcnow(), db.utcnow(), "", "ACME"))
+    nid = db.one("SELECT id FROM news")["id"]
+    monkeypatch.setattr(engine.llm, "ask_json", lambda *a, **k: {"decisions": [
+        {"action": "buy", "ticker": "ACME", "confidence": 0.9, "news_id": nid, "reason": "Earnings beat"},
+        {"action": "buy", "ticker": "NONEWS", "confidence": 0.95, "news_id": 9999, "reason": "made up"},
+        {"action": "buy", "ticker": "LOW", "confidence": 0.1, "news_id": nid, "reason": "meh"}]})
+    res = engine.plan_and_trade("t")
+    assert res["placed"] == ["BUY 39 ACME (conf 0.90)"]
+    assert len(res["skipped"]) == 2
+    t = db.one("SELECT * FROM trades")
+    assert t["status"] == "open" and t["news_url"] == "u1" and t["entry_price"] == 100.0
+    # take-profit exit then learning
+    fb.price = 104.0
+    engine.monitor_exits()
+    engine.sync()
+    t = db.one("SELECT * FROM trades")
+    assert t["status"] == "closed" and t["pnl_pct"] == pytest.approx(4.0)
+    assert news.source_stats()["Wire"]["wins"] == 1
+
+
+def test_hold_limit_forces_exit(monkeypatch):
+    fb = FakeBroker(); engine.set_broker(fb)
+    db.x("INSERT INTO trades(symbol,qty,status,created_at,entry_order_id,entry_price,entry_date,news_source) VALUES('OLD',10,'open',?,'x',100,'2026-12-08','S')", (db.utcnow(),))
+    engine.monitor_exits()
+    assert db.one("SELECT status, exit_reason FROM trades")["status"] == "pending_exit"
