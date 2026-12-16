@@ -34,26 +34,65 @@ def extract_json(text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+_models_cache: list = []
+
+
+def _gemini_models() -> list:
+    """Configured model first, then whatever flash models this key can actually use (newest first)."""
+    import requests
+    if not _models_cache:
+        found = []
+        try:
+            r = requests.get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+                             headers={"x-goog-api-key": config.GEMINI_API_KEY}, timeout=30)
+            for m in r.json().get("models", []):
+                n = m["name"].split("/")[-1]
+                if "generateContent" in m.get("supportedGenerationMethods", []) and "flash" in n and \
+                        not any(x in n for x in ("lite", "image", "tts", "live", "audio", "robotics", "exp", "thinking", "8b")):
+                    found.append(n)
+        except Exception:
+            pass
+
+        def ver(n):
+            nums = re.findall(r"\d+(?:\.\d+)?", n)
+            return (float(nums[0]) if nums else 0, "preview" not in n)
+        found.sort(key=ver, reverse=True)
+        _models_cache.extend(found)
+    out, seen = [], set()
+    for n in [config.LLM_MODEL] + _models_cache + ["gemini-flash-latest"]:
+        if n not in seen:
+            seen.add(n)
+            out.append(n)
+    return out[:6]
+
+
 def _call_gemini(system: str, user: str, max_tokens: int):
     import requests
-    models = [config.LLM_MODEL] + [m for m in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest") if m != config.LLM_MODEL]
-    r = None
-    for m in models:
-        r = requests.post(
-            "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % m,
-            headers={"x-goog-api-key": config.GEMINI_API_KEY, "Content-Type": "application/json"},
-            json={"systemInstruction": {"parts": [{"text": system}]},
-                  "contents": [{"role": "user", "parts": [{"text": user}]}],
-                  "generationConfig": {"maxOutputTokens": max_tokens * 4, "temperature": 0.2,
-                                       "responseMimeType": "application/json"}},
-            timeout=90)
-        if r.status_code not in (400, 404):  # 400/404 = unknown model name -> try the next
-            break
-    r.raise_for_status()
-    d = r.json()
-    text = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
-    u = d.get("usageMetadata", {})
-    return text, u.get("promptTokenCount", 0), u.get("candidatesTokenCount", 0)
+    import time
+    last_err = "no model tried"
+    for m in _gemini_models():
+        for attempt in range(3):
+            r = requests.post(
+                "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % m,
+                headers={"x-goog-api-key": config.GEMINI_API_KEY, "Content-Type": "application/json"},
+                json={"systemInstruction": {"parts": [{"text": system}]},
+                      "contents": [{"role": "user", "parts": [{"text": user}]}],
+                      "generationConfig": {"maxOutputTokens": max_tokens * 4, "temperature": 0.2,
+                                           "responseMimeType": "application/json"}},
+                timeout=90)
+            if r.status_code == 200:
+                d = r.json()
+                text = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
+                u = d.get("usageMetadata", {})
+                if m != config.LLM_MODEL:
+                    config.LLM_MODEL = m  # remember what works
+                return text, u.get("promptTokenCount", 0), u.get("candidatesTokenCount", 0)
+            last_err = "%s -> %s %s" % (m, r.status_code, r.text[:160].replace("\n", " "))
+            if r.status_code in (429, 500, 503):
+                time.sleep(4 * (attempt + 1))  # busy: retry same model
+                continue
+            break  # 400/403/404: try the next model
+    raise RuntimeError("Gemini unavailable: " + last_err)
 
 
 def _call_anthropic(system: str, user: str, max_tokens: int):
