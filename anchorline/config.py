@@ -30,6 +30,7 @@ IMAP_HOST = env("IMAP_HOST", "imap.gmail.com")
 REPORT_TO = env("REPORT_TO", "squad_1@pg27.mesaschool.co")
 INSTRUCTION_SENDER = env("INSTRUCTION_SENDER", REPORT_TO).lower()
 
+PILOT_END = env("PILOT_END", "2026-12-18")  # last trading day of the pilot window
 SEC_USER_AGENT = env("SEC_USER_AGENT", "AnchorlinePilot contact@example.com")
 DB_PATH = env("DB_PATH", "data/anchorline.db")
 DAILY_INFRA_COST_USD = float(env("DAILY_INFRA_COST_USD", "0") or 0)

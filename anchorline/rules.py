@@ -14,13 +14,14 @@ from . import db
 DEFAULTS: Dict[str, Any] = {
     "max_position_pct": 10.0,   # brief: no single stock above 10% of portfolio
     "max_hold_days": 3,         # brief: sold within three trading days (entry day counts as day 1)
-    "trade_size_pct": 4.0,      # target size of one new position
+    "trade_size_pct": 3.5,      # target size of one new position
     "min_cash_pct": 10.0,       # cash reserve: account must never run out of cash
-    "max_trades_per_day": 8,
+    "max_trades_per_day": 10,
     "min_confidence": 0.6,
-    "take_profit_pct": 3.0,
-    "stop_loss_pct": 2.0,
+    "take_profit_pct": 2.0,
+    "stop_loss_pct": 1.5,
     "paused": False,
+    "liquidate_all": False,    # one-shot: sell every open position at the next market-open check
     "blocked_tickers": [],
     "only_tickers": [],
     "extra_instructions": [],   # free-text standing orders from Karthik, shown to the trading LLM
@@ -73,6 +74,11 @@ def apply_patch(current: Dict[str, Any], patch: Dict[str, Any]) -> Tuple[Dict[st
                 if new.get(key) != num:
                     applied.append("%s: %s -> %s" % (key, new.get(key), num))
                 new[key] = num
+            elif key == "liquidate_all":
+                b = val if isinstance(val, bool) else str(val).lower() in ("true", "yes", "1")
+                new["liquidate_all"] = b
+                if b:
+                    applied.append("liquidate_all: all open positions will be sold at the next market-open check")
             elif key == "paused":
                 b = val if isinstance(val, bool) else str(val).lower() in ("true", "yes", "1")
                 applied.append("paused: %s -> %s" % (new.get("paused"), b))

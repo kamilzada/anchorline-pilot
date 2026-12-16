@@ -12,7 +12,7 @@ def fresh(tmp_path):
 def test_buy_qty_caps_position_and_cash():
     r = rules.get()
     q, _ = rules.buy_qty(100, 100000, 100000, 0, r)
-    assert q == 39                        # 4% size = $4000 / (100*1.01)
+    assert q == 34                        # 3.5% size = $3500 / (100*1.01)
     r["trade_size_pct"] = 50              # size larger than cap -> capped at 10% * 0.98
     q, _ = rules.buy_qty(100, 100000, 100000, 0, r)
     assert q * 100 <= 100000 * 0.10
@@ -83,6 +83,7 @@ class FakeBroker:
 
 def test_end_to_end_round(monkeypatch):
     fb = FakeBroker(); engine.set_broker(fb)
+    monkeypatch.setattr(config, "PILOT_END", "2999-01-01")
     monkeypatch.setattr(engine.time, "sleep", lambda s: None)
     db.x("INSERT INTO news(url,title,source,published,fetched_at,summary,tickers) VALUES('u1','ACME beats earnings','Wire',?,?,?,?)",
          (db.utcnow(), db.utcnow(), "", "ACME"))
@@ -92,7 +93,7 @@ def test_end_to_end_round(monkeypatch):
         {"action": "buy", "ticker": "NONEWS", "confidence": 0.95, "news_id": 9999, "reason": "made up"},
         {"action": "buy", "ticker": "LOW", "confidence": 0.1, "news_id": nid, "reason": "meh"}]})
     res = engine.plan_and_trade("t")
-    assert res["placed"] == ["BUY 39 ACME (conf 0.90)"]
+    assert res["placed"] == ["BUY 34 ACME (conf 0.90)"]
     assert len(res["skipped"]) == 2
     t = db.one("SELECT * FROM trades")
     assert t["status"] == "open" and t["news_url"] == "u1" and t["entry_price"] == 100.0
@@ -141,3 +142,22 @@ def test_inbox_privacy(monkeypatch):
     rows = {r["subject"] or "-": r for r in db.q("SELECT * FROM emails")}
     assert rows["-"]["sender"] == "(other sender)" and "statement" not in str(db.q("SELECT * FROM emails")).lower()
     assert rules.get()["paused"] is True
+
+
+def test_liquidate_and_pilot_end(monkeypatch):
+    fb = FakeBroker(); engine.set_broker(fb)
+    db.x("INSERT INTO trades(symbol,qty,status,created_at,entry_order_id,entry_price,entry_date,news_source) VALUES('A',5,'open',?,'x',100,?,'S')",
+         (db.utcnow(), engine.today_et().isoformat()))
+    new, applied, _ = rules.apply_patch(rules.get(), {"liquidate_all": True})
+    rules.save(new)
+    engine.monitor_exits()
+    t = db.one("SELECT status, exit_reason FROM trades")
+    assert t["status"] == "pending_exit" and "supervisor" in t["exit_reason"]
+    assert rules.get()["liquidate_all"] is False
+
+
+def test_no_entries_after_pilot_end(monkeypatch):
+    engine.set_broker(FakeBroker())
+    monkeypatch.setattr(config, "PILOT_END", "2000-01-01")
+    res = engine.plan_and_trade("x")
+    assert "pilot window" in res["note"]

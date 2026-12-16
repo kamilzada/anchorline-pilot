@@ -36,14 +36,19 @@ def extract_json(text: str) -> Optional[Dict[str, Any]]:
 
 def _call_gemini(system: str, user: str, max_tokens: int):
     import requests
-    r = requests.post(
-        "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % config.LLM_MODEL,
-        headers={"x-goog-api-key": config.GEMINI_API_KEY, "Content-Type": "application/json"},
-        json={"systemInstruction": {"parts": [{"text": system}]},
-              "contents": [{"role": "user", "parts": [{"text": user}]}],
-              "generationConfig": {"maxOutputTokens": max_tokens * 4, "temperature": 0.2,
-                                   "responseMimeType": "application/json"}},
-        timeout=90)
+    models = [config.LLM_MODEL] + [m for m in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest") if m != config.LLM_MODEL]
+    r = None
+    for m in models:
+        r = requests.post(
+            "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent" % m,
+            headers={"x-goog-api-key": config.GEMINI_API_KEY, "Content-Type": "application/json"},
+            json={"systemInstruction": {"parts": [{"text": system}]},
+                  "contents": [{"role": "user", "parts": [{"text": user}]}],
+                  "generationConfig": {"maxOutputTokens": max_tokens * 4, "temperature": 0.2,
+                                       "responseMimeType": "application/json"}},
+            timeout=90)
+        if r.status_code not in (400, 404):  # 400/404 = unknown model name -> try the next
+            break
     r.raise_for_status()
     d = r.json()
     text = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])

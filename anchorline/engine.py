@@ -7,7 +7,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-from . import db, llm, news, rules as rules_mod
+from . import config, db, llm, news, rules as rules_mod
 from .broker import Alpaca, BrokerError
 
 ET = ZoneInfo("America/New_York")
@@ -142,7 +142,11 @@ def monitor_exits() -> List[str]:
         now_et = dt.datetime.now(ET)
         days = held_days(t["entry_date"], today)
         late = now_et.hour * 60 + now_et.minute >= 15 * 60 + 20  # 15:20 ET: no later than last hour
-        if days > r["max_hold_days"] or (rules_mod.held_days_limit_hit(days, r) and late):
+        if r.get("liquidate_all"):
+            reason = "supervisor instruction: close all positions"
+        elif today.isoformat() >= config.PILOT_END and now_et.hour * 60 + now_et.minute >= 15 * 60 + 5:
+            reason = "pilot window ends today: closing so the trade is completed"
+        elif days > r["max_hold_days"] or (rules_mod.held_days_limit_hit(days, r) and late):
             reason = "holding limit: %d trading days" % days
         elif price:
             ret = (price / t["entry_price"] - 1) * 100
@@ -156,6 +160,9 @@ def monitor_exits() -> List[str]:
             reason = "ticker no longer allowed by new rules"
         if reason and _close(t, reason):
             done.append("%s: %s" % (t["symbol"], reason))
+    if r.get("liquidate_all"):
+        r["liquidate_all"] = False
+        rules_mod.save(r)
     if done:
         db.log_run("exit", "; ".join(done))
     return done
@@ -179,7 +186,10 @@ def _context(rules: Dict[str, Any], acct: Dict[str, float], items: List[Dict[str
     opened_today = db.one("SELECT COUNT(*) c FROM trades WHERE substr(created_at,1,10)=?", (dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d"),))["c"]
     lines = ["DATE (US/Eastern): %s" % today,
              "EQUITY: $%.0f  CASH: $%.0f" % (acct["equity"], acct["cash"]),
-             "COMPLETED TRADES SO FAR: %d (the committee wants 20+, but never at the cost of weak reasons)" % done,
+             "COMPLETED TRADES SO FAR: %d. The committee wants 20+ by %s (%d trading days left incl. today), so be active: look for MANY clear, "
+             "single-company catalysts (earnings, guidance, upgrades/downgrades, contracts, FDA, M&A, filings) and take them if confidence is solid - "
+             "but a trade with no real news reason is still worse than none." % (
+                 done, config.PILOT_END, max(1, len(trading_days(today, dt.date.fromisoformat(config.PILOT_END)))) if today.isoformat() <= config.PILOT_END else 0),
              "NEW TRADES OPENED TODAY: %d of max %d" % (opened_today, rules["max_trades_per_day"]),
              "RULES: max %.0f%% per stock, sold within %d trading days, min confidence %.2f" % (rules["max_position_pct"], rules["max_hold_days"], rules["min_confidence"])]
     if rules["blocked_tickers"]:
@@ -210,6 +220,11 @@ def plan_and_trade(slot: str = "") -> Dict[str, Any]:
         db.log_run("plan", "Market closed - no decision round (%s)" % slot)
         return result
     r = rules_mod.get()
+    now_et = dt.datetime.now(ET)
+    if today_et().isoformat() > config.PILOT_END or (today_et().isoformat() == config.PILOT_END and now_et.hour >= 14):
+        result["note"] = "pilot window over / too late to open positions that can be closed today"
+        db.log_run("plan", "Pilot window is ending - no new positions opened (%s)." % slot)
+        return result
     if r["paused"]:
         result["note"] = "paused by instruction"
         db.log_run("plan", "Trading paused by Karthik's instruction - nothing done.")

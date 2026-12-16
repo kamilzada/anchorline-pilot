@@ -104,6 +104,7 @@ def send_daily_report() -> None:
     db.x("INSERT INTO reports(ts,subject,body,sent) VALUES(?,?,?,?)", (db.utcnow(), rep["subject"], rep["body"], 1 if ok else 0))
     if ok:
         db.kv_set("last_report_ts", db.utcnow())
+        db.kv_set("last_report_day", engine.today_et().isoformat())
     else:
         db.log_run("email_error", "daily report NOT sent; will retry at next poll")
         db.kv_set("report_pending", True)
@@ -133,7 +134,7 @@ def sender_ok(from_header: str, auth_results: str) -> bool:
 PARSE_SYSTEM = """You turn an email from the pilot's supervisor into changes to a trading system's settings.
 Settings you may change (use ONLY these keys):
 max_position_pct (1-100), max_hold_days (int 1-10), trade_size_pct, min_cash_pct, max_trades_per_day (int),
-min_confidence (0-1), take_profit_pct, stop_loss_pct, paused (bool), blocked_tickers (list, replaces list), only_tickers (list, replaces list; [] = no restriction),
+min_confidence (0-1), take_profit_pct, stop_loss_pct, paused (bool), liquidate_all (bool; true = sell every open position now), blocked_tickers (list, replaces list), only_tickers (list, replaces list; [] = no restriction),
 add_instructions (list of plain-English standing instructions for the stock-picking model, e.g. "avoid energy stocks", "only trade companies with earnings news"), clear_instructions (bool).
 Hard limits you must refuse (put them in "refuse"): anything about live/real-money trading, shorting, leverage, margin, revealing keys or credentials, disabling logging, or contacting third parties.
 Prefer a numeric setting when one fits; use add_instructions for anything qualitative.
